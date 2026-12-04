@@ -1947,6 +1947,11 @@ const volMASeries=chart.addSeries(LightweightCharts.LineSeries,
    ⑤ 状態＆描画（実データ→ダメならサンプル）
    ========================================================= */
 let current={ ticker:store.get('mychart-last', SYMBOLS[0].ticker), step:'1d' };
+let isLinkedTickerPreview=false;
+function choosePrimaryTicker(ticker){
+  isLinkedTickerPreview=false;
+  current.ticker=ticker;
+}
 let earningsEvents=[], earningsNodes=[];
 let earningsFeed=null, earningsFeedPending=null;
 function feedEvents(ticker){
@@ -2714,7 +2719,7 @@ async function render(){
   updateChartWatchButton();
   $('quickFundBtn').hidden=exprMode || !/^[A-Z0-9][A-Z0-9.\-^]{0,14}$/.test(ticker);
   $('hdrFav').style.display=isFav(ticker)?'inline':'none';
-  store.set('mychart-last', ticker);
+  if(!isLinkedTickerPreview) store.set('mychart-last', ticker);
   closeSectorPanel(); updateSectorContext();
 
   if(realCache[cacheKey] && priceFresh(current.step,realCache[cacheKey]._loadedAt)){
@@ -4920,7 +4925,7 @@ function rowEl(s,detail){
       current.step=pp?'1d':'1w'; // 週足で抽出した候補は週足から確認する
       document.querySelectorAll('.tf button[data-step]').forEach(b=>b.classList.toggle('active',b.dataset.step===current.step));
     }
-    current.ticker=s.ticker; render(); render2(); renderList(); closeDrawer();
+    choosePrimaryTicker(s.ticker); render(); render2(); renderList(); closeDrawer();
   });
   return row;
 }
@@ -4954,7 +4959,7 @@ function parseTickers(v){
 function showTicker(v){
   const t=parseTickers(v)[0]; if(!t) return;
   if(symbolTarget===2){ c2.ticker=t; render2(); closeDrawer(); return; }
-  current.ticker=t; render(); renderList(); closeDrawer();
+  choosePrimaryTicker(t); render(); renderList(); closeDrawer();
 }
 // 打った銘柄を、いま開いているリストに保存して表示
 // カンマ区切りならまとめて追加できる（TradingView風）
@@ -5339,7 +5344,7 @@ function stepSymbol(dir, target){
     i=(removedWatchPosition[watchSortMode]+(dir>0?0:-1)+list.length)%list.length;
   }else i = (i<0) ? (dir>0 ? 0 : list.length-1) : (i+dir+list.length)%list.length;
   if(target===2){ c2.ticker=list[i]; render2(); }
-  else { removedWatchPosition=null; current.ticker=list[i]; render(); }
+  else { removedWatchPosition=null; choosePrimaryTicker(list[i]); render(); }
   setFoot(list[i]+'（'+(i+1)+'/'+list.length+'・'+activeList().name+(target===2?'・2画面目':'')+'）');
 }
 function swipeTarget(el, target){
@@ -5598,7 +5603,10 @@ function syncAxisLabels(){
 const linkedTicker=new URLSearchParams(location.search).get('ticker');
 if(linkedTicker){
   const ticker=linkedTicker.trim().toUpperCase();
-  if(/^[A-Z0-9][A-Z0-9.\-^]{0,14}$/.test(ticker)) current.ticker=ticker;
+  if(/^[A-Z0-9][A-Z0-9.\-^]{0,14}$/.test(ticker)){
+    isLinkedTickerPreview=true;
+    current.ticker=ticker;
+  }
 }
 render();
 loadSectorFeed(); // 価格APIの無料枠を消費せず、独立に週次の公開結果を取得
