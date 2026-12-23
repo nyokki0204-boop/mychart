@@ -428,6 +428,7 @@ header{gap:2px;padding:4px 8px}.navsym{width:34px;min-height:36px;border:0}.sym-
         <button id="reviewClose" type="button" aria-label="閉じる" style="float:right;min-width:40px;min-height:40px">×</button>
         <strong id="reviewTitle"></strong><div id="reviewDate" style="color:#9fc6ee;font-size:12px;margin:6px 0"></div>
         <p id="reviewText" style="clear:both;line-height:1.75;white-space:pre-wrap"></p>
+        <details id="reviewHistory" hidden><summary>過去の評価</summary><div id="reviewPast" style="white-space:pre-wrap;line-height:1.65"></div></details>
       </dialog>
       <div id="fundQuickActions">
         <button id="reviewBtn" type="button" aria-haspopup="dialog">評価メモ</button>
@@ -600,7 +601,7 @@ let diskMem=null;
 let storeWarned=false;
 /* このファイルの版数。差し替えたのに古い画面が出ている、という混乱を防ぐため、
    起動時に下のバーへ表示する。数字が変わっていなければ差し替えできていない */
-const APP_VERSION='v86 (評価メモ)';
+const APP_VERSION='v87 (評価履歴)';
 
 const store = {
   get(k, fb){ try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fb; } catch(e){ return fb; } },
@@ -1928,10 +1929,26 @@ function whenReady(cb, tries){
 }
 
 function main(){
+function buildReviewHistory(data){
+ const items={...data.items}, history=new Map();
+ for(const [ticker,item] of Object.entries(items)) history.set(ticker,[[data.date,...item]]);
+ for(const {ticker,date,rank,memo,estimated=false} of data.updates??[]){
+   if(!ticker||!date||![0,1,2,3].includes(rank)||typeof memo!=='string')throw Error();
+   items[ticker]=[rank,memo,estimated];
+   if(!history.has(ticker))history.set(ticker,[]);
+   history.get(ticker).unshift([date,...items[ticker]]);
+ }
+ return {items,history};
+}
 function paintReview(){
  const t=current.ticker, item=reviews?.items?.[t];
  $('reviewTitle').textContent=t+' ｜ '+(item?reviewLabels[item[0]]:reviews?'未評価':'評価メモ');
- $('reviewDate').textContent=item?reviews.date+(item[2]?' ・ 銘柄は表示順から推定':''):'';
+ const rows=reviews?.history.get(t)||[], panel=$('reviewHistory');
+ panel.hidden=rows.length<2;
+ panel.open=false;
+ $('reviewPast').textContent=rows.slice(1).map(([date,rank,memo,estimated])=>
+   date+' ｜ '+reviewLabels[rank]+(estimated?' ・ 推定':'')+'\n'+memo).join('\n\n');
+ $('reviewDate').textContent=item?rows[0][0]+(item[2]?' ・ 銘柄は表示順から推定':''):'';
  $('reviewText').textContent=item?item[1]:reviews?'この銘柄の評価メモはありません。':reviewState;
 }
 async function loadReviews(){
@@ -1944,13 +1961,13 @@ async function loadReviews(){
    const data=await readReviews();
    if(seq!==reviewSeq)return;
    if(!data?.items||!Object.values(data.items).every(v=>Array.isArray(v)&&[0,1,2,3].includes(v[0])&&typeof v[1]==='string'))throw Error();
-   reviews=data;
+   reviews=buildReviewHistory(data);
  }catch(e){if(seq!==reviewSeq)return;reviewState='取得できません。同期設定を確認し、メモを開き直してください。'}
  paintReview();renderList();
 }
 window.addEventListener('pocket-pivot-connection-changed',loadReviews);
 document.getElementById('reviewBtn').onclick=()=>{
- if(!reviews&&pocketPivotRepo())loadReviews();
+ if(pocketPivotRepo())loadReviews();
  paintReview();$('reviewDialog').showModal();
 };
 document.getElementById('reviewClose').onclick=()=>$('reviewDialog').close();
