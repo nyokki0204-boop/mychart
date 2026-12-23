@@ -152,7 +152,7 @@
   .listGroups .chip { flex:1; padding:8px 3px; }
   .listTabs { flex-wrap:nowrap; overflow-x:auto; flex:none; padding-bottom:8px; scrollbar-width:thin; }
   .listTabs .chip { flex:none; white-space:nowrap; }
-  .watch-sort { display:flex; flex:none; align-items:center; gap:6px; padding:0 14px 8px; }
+  .watch-sort { display:flex; flex-wrap:wrap; flex:none; align-items:center; gap:6px; padding:0 14px 8px; }
   .watch-sort[hidden] { display:none; }
   .watch-sort button { min-height:36px; }
   .watch-sort small { margin-left:auto; color:var(--muted); }
@@ -295,7 +295,7 @@ header{gap:2px;padding:4px 8px}.navsym{width:34px;min-height:36px;border:0}.sym-
   padding:5px 8px;border:1px solid #394356;border-radius:7px;background:rgba(22,27,36,.94);
   color:var(--text);font-size:11px;font-weight:600;text-align:left;cursor:pointer}
 #earningsChip span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#quickFundBtn,#chartWatchBtn{display:flex;flex:0 0 auto;align-items:center;justify-content:center;min-width:54px;min-height:34px;
+#reviewBtn,#quickFundBtn,#chartWatchBtn{display:flex;flex:0 0 auto;align-items:center;justify-content:center;min-width:54px;min-height:34px;
   padding:5px 7px;border:1px solid #4b6080;border-radius:7px;background:rgba(22,27,36,.94);
   color:#d7e6ff;font-size:11px;font-weight:700;cursor:pointer}
 #quickFundBtn[hidden],#chartWatchBtn[hidden]{display:none}
@@ -424,7 +424,13 @@ header{gap:2px;padding:4px 8px}.navsym{width:34px;min-height:36px;border:0}.sym-
         <button id="chartWatchBtn" type="button" title="表示中の銘柄を監視リストに追加">＋監視</button>
         <button id="watchSyncButton" class="watch-sync" type="button" title="監視リストの同期設定" onclick="document.getElementById('watchSyncDialog').showModal()">同期設定</button>
       </div>
+      <dialog id="reviewDialog" aria-labelledby="reviewTitle" style="margin:auto;width:min(88vw,380px);max-height:75vh;padding:18px;color:#eef3fc;background:#202530;border:1px solid #52627d;border-radius:14px">
+        <button id="reviewClose" type="button" aria-label="閉じる" style="float:right;min-width:40px;min-height:40px">×</button>
+        <strong id="reviewTitle"></strong><div id="reviewDate" style="color:#9fc6ee;font-size:12px;margin:6px 0"></div>
+        <p id="reviewText" style="clear:both;line-height:1.75;white-space:pre-wrap"></p>
+      </dialog>
       <div id="fundQuickActions">
+        <button id="reviewBtn" type="button" aria-haspopup="dialog">評価メモ</button>
         <button id="quickFundBtn" type="button" aria-expanded="false" aria-controls="quickFundPanel" title="銘柄の業績をチャート上で確認">ファンダ</button>
         <button id="earningsChip" type="button" title="決算と業績を確認">決算予定: 未確認</button>
       </div>
@@ -460,6 +466,7 @@ header{gap:2px;padding:4px 8px}.navsym{width:34px;min-height:36px;border:0}.sym-
     <div id="ppStatus" class="sync-status" aria-live="polite" hidden><span id="ppStatusText"></span> <button id="ppRefresh" type="button">再取得</button></div>
     <div class="listTabs" id="listTabs"></div>
     <div class="watch-sort" id="watchSort" role="group" aria-label="監視銘柄の並び順" hidden>
+      <button class="chip" id="watchSortReview" type="button">評価順</button>
       <button class="chip" id="watchSortRank" type="button" aria-pressed="false">ランク順</button>
       <button class="chip" id="watchSortNormal" type="button" aria-pressed="false">通常順</button>
       <small id="watchRankDate">評価 2026/11/16</small>
@@ -593,7 +600,7 @@ let diskMem=null;
 let storeWarned=false;
 /* このファイルの版数。差し替えたのに古い画面が出ている、という混乱を防ぐため、
    起動時に下のバーへ表示する。数字が変わっていなければ差し替えできていない */
-const APP_VERSION='v84 (RS/QQQ)';
+const APP_VERSION='v85 (評価メモ)';
 
 const store = {
   get(k, fb){ try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fb; } catch(e){ return fb; } },
@@ -782,6 +789,43 @@ if(!lists || !lists.length){
 let activeListId = store.get('mychart-active-list', lists[0].id);
 const pocketPivotList={id:'pocket-pivots',name:'ポケットピボット',tickers:[]};
 let pocketPivotRepo=()=>'';
+let readReviews=async()=>null, reviews=null, reviewSeq=0, reviewState='同期設定を確認してください';
+const reviewLabels=['最優先','優先監視','保留・調整待ち','優先度低め','未評価'];
+function reviewGroups(tickers){
+ const remaining=new Set(tickers);
+ const groups=reviewLabels.map(name=>[name,[]]);
+ for(const [t,[rank]] of Object.entries(reviews?.items||{})){
+   if(remaining.delete(t)) groups[rank][1].push(t);
+ }
+ groups[4][1]=[...remaining];
+ return groups.filter(([,list])=>list.length);
+}
+function paintReview(){
+ const t=current.ticker, item=reviews?.items?.[t];
+ $('reviewTitle').textContent=t+' ｜ '+(item?reviewLabels[item[0]]:reviews?'未評価':'評価メモ');
+ $('reviewDate').textContent=item?reviews.date+(item[2]?' ・ 銘柄は表示順から推定':''):'';
+ $('reviewText').textContent=item?item[1]:reviews?'この銘柄の評価メモはありません。':reviewState;
+}
+async function loadReviews(){
+ const seq=++reviewSeq;
+ reviews=null;
+ reviewState=pocketPivotRepo()?'読み込み中…':'監視リストの同期設定を確認してください。';
+ paintReview();
+ if(!pocketPivotRepo()){renderList();return}
+ try{
+   const data=await readReviews();
+   if(seq!==reviewSeq)return;
+   if(!data?.items||!Object.values(data.items).every(v=>Array.isArray(v)&&[0,1,2,3].includes(v[0])&&typeof v[1]==='string'))throw Error();
+   reviews=data;
+ }catch(e){if(seq!==reviewSeq)return;reviewState='取得できません。同期設定を確認し、メモを開き直してください。'}
+ paintReview();renderList();
+}
+window.addEventListener('pocket-pivot-connection-changed',loadReviews);
+document.getElementById('reviewBtn').onclick=()=>{
+ if(!reviews&&pocketPivotRepo())loadReviews();
+ paintReview();$('reviewDialog').showModal();
+};
+document.getElementById('reviewClose').onclick=()=>$('reviewDialog').close();
 let readPocketPivots=async()=>null;
 if(activeListId!==pocketPivotList.id && !lists.some(L=>L.id===activeListId)) activeListId=lists[0].id;
 
@@ -2717,6 +2761,7 @@ async function render(){
   const ticker=current.ticker, step=current.step;
   exprMode = looksLikeExpr(ticker);      // 桁数の切り替えに使う
   $('hdrTicker').textContent=ticker;
+  if($('reviewDialog').open)paintReview();
   updateChartWatchButton();
   $('quickFundBtn').hidden=exprMode || !/^[A-Z0-9][A-Z0-9.\-^]{0,14}$/.test(ticker);
   $('hdrFav').style.display=isFav(ticker)?'inline':'none';
@@ -4883,7 +4928,7 @@ const watchRanks=[
   ['Dランク','BHVN'],
   ['評価別枠','CART OMER RRGB NRIX ALEC TRVI ERAS IPSC SRZN PRME'],
 ].map(([name,tickers])=>[name,tickers.split(' ')]);
-let watchSortMode=store.get('mychart-watch-sort','rank')==='normal'?'normal':'rank';
+let watchSortMode=['normal','review'].includes(store.get('mychart-watch-sort','rank'))?store.get('mychart-watch-sort','rank'):'rank';
 function isWatchList(L){ return !isAutoList(L) && L.name==='監視'; }
 function rankedWatchGroups(tickers){
   const remaining=new Set(tickers);
@@ -4892,11 +4937,12 @@ function rankedWatchGroups(tickers){
   return groups.filter(([,symbols])=>symbols.length);
 }
 function watchDisplayTickers(L,mode=watchSortMode){
+  if(mode==='review') return reviewGroups(L.tickers).flatMap(([,symbols])=>symbols);
   if(mode==='rank') return rankedWatchGroups(L.tickers).flatMap(([,symbols])=>symbols);
   return [...L.tickers.filter(t=>isFav(t)),...L.tickers.filter(t=>!isFav(t))];
 }
-['rank','normal'].forEach(mode=>{
-  const button=$(mode==='rank'?'watchSortRank':'watchSortNormal');
+['review','rank','normal'].forEach(mode=>{
+  const button=$(mode==='review'?'watchSortReview':mode==='rank'?'watchSortRank':'watchSortNormal');
   button.addEventListener('click',()=>{
     watchSortMode=mode;
     store.set('mychart-watch-sort',mode);
@@ -4968,6 +5014,8 @@ function renderList(){
   const my=++listRenderToken;
   const L=activeList(), watch=isWatchList(L), tickers=L.tickers;
   $('watchSort').hidden=!watch;
+  $('watchSortReview').classList.toggle('active',watchSortMode==='review');
+  $('watchSortReview').setAttribute('aria-pressed',String(watchSortMode==='review'));
   $('watchRankDate').hidden=watchSortMode!=='rank';
   $('watchSortRank').classList.toggle('active',watchSortMode==='rank');
   $('watchSortRank').setAttribute('aria-pressed',String(watchSortMode==='rank'));
@@ -4981,8 +5029,9 @@ function renderList(){
       if(row.date!==date){ date=row.date; items.push({label:'米国 '+date}); }
       items.push({t:row.ticker,detail:row.pp15?'PP10・PP15':'PP10'});
     }
-  }else if(watch && watchSortMode==='rank'){
-    for(const [name,symbols] of rankedWatchGroups(tickers)){
+  }else if(watch && watchSortMode!=='normal'){
+    if(watchSortMode==='review'&&!reviews)items.push({label:reviewState});
+    for(const [name,symbols] of (watchSortMode==='review'?reviewGroups:rankedWatchGroups)(tickers)){
       items.push({label:name});
       symbols.forEach(t=>items.push({t}));
     }
@@ -5188,6 +5237,7 @@ function rememberRemovedWatchPosition(L,ticker){
   if(!isWatchList(L) || ticker!==current.ticker || !L.tickers.includes(ticker)) return;
   removedWatchPosition={
     ticker,listId:L.id,
+    review:watchDisplayTickers(L,'review').indexOf(ticker),
     rank:watchDisplayTickers(L,'rank').indexOf(ticker),
     normal:watchDisplayTickers(L,'normal').indexOf(ticker),
   };
@@ -5767,6 +5817,10 @@ async function api(path,options={}){
  return r.json();
 }
 pocketPivotRepo=()=>cfg && token?cfg.repo:'';
+readReviews=async()=>{
+ const file=await api('/contents/chart-reviews.json',{allowMissing:true});
+ return file?JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(file.content),ch=>ch.charCodeAt(0)))):null;
+};
 readPocketPivots=async()=>{
  const file=await api('/contents/pocket-pivots.json',{allowMissing:true});
  if(!file)return null;
