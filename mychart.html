@@ -593,7 +593,7 @@ let diskMem=null;
 let storeWarned=false;
 /* このファイルの版数。差し替えたのに古い画面が出ている、という混乱を防ぐため、
    起動時に下のバーへ表示する。数字が変わっていなければ差し替えできていない */
-const APP_VERSION='v81 (ポケットピボット)';
+const APP_VERSION='v82 (RS/QQQ)';
 
 const store = {
   get(k, fb){ try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fb; } catch(e){ return fb; } },
@@ -2633,6 +2633,7 @@ function draw(d){
   const vma=ta.sma(d.vols.map(v=>v.value), VOL_MA_LEN);
   volMASeries.setData(d.candles.map((c,i)=>({time:c.time, value:vma[i]})).filter(x=>x.value!=null));
   currentCandles=d.candles;
+  rsSource={step:current.step,stock:realCache[current.ticker+'@__daily']?.candles};
   currentVols=d.vols;                          // ADL計算に使う出来高
   epochs=d.candles.map(c=>toEpoch(c.time));   // 各バーの時刻(秒数)一覧を作る
   // 価格軸と十字線の精度を、この銘柄の価格帯に合わせる（低位株対策）
@@ -2810,8 +2811,8 @@ function layoutPanes(chartObj, el){
     const indShare=indCount ? Math.min(panePrefs.compact?.04:Math.max(.06,Math.min(.18,Number(panePrefs.sub)||.12)), (1-volShare-0.45)/indCount) : 0;
     const priceShare=1 - volShare - indShare*indCount;
     panes[0].setHeight(Math.round(total*priceShare));
-    panes[1].setHeight(Math.round(total*volShare));
-    for(let i=2;i<panes.length;i++) panes[i].setHeight(Math.round(total*indShare));
+    const volIndex=c===chart&&rsSeries?2:1;
+    for(let i=1;i<panes.length;i++) panes[i].setHeight(Math.round(total*(i===volIndex?volShare:indShare)));
   }catch(e){}
 }
 
@@ -3253,7 +3254,91 @@ function runIndicatorCode(ind){
 }
 
 /* 表示中の自作インジを全部消す */
+let rsOn=store.get('rs-qqq',false), rsSeries=null, rsMarks=null, rsToken=0, rsSource, rsStatus='';
+function toggleRS(){
+  rsOn=!rsOn; store.set('rs-qqq',rsOn);
+  showRS(); layoutPanes(); renderChips();
+  if($('indBack').classList.contains('open')) renderIndList();
+}
+function clearRS(){
+  rsToken++;
+  if(rsMarks) rsMarks.detach();
+  rsMarks=null;
+  if(rsSeries) chart.removeSeries(rsSeries);
+  rsSeries=null;
+}
+function rsPeriods(rows,step){
+  const out=new Map();
+  for(const bar of rows){
+    const day=Date.parse(bar.time)/86400000;
+    const key=step==='1w'?Math.floor((day+3)/7):step==='1M'?bar.time.slice(0,7):bar.time;
+    out.set(key,bar);
+  }
+  return out;
+}
+function rsPoints(bars,stock,qqq,step){
+  const a=rsPeriods(stock,step), b=rsPeriods(qqq,step);
+  const line=[],marks=[],history=[];
+  const [short,long]={'1d':[63,252],'1w':[13,52],'1M':[3,12]}[step];
+  for(const [key,c] of rsPeriods(bars,step)){
+    const x=a.get(key),y=b.get(key),time=c.time;
+    if(!x||!y||x.time!==y.time||!(y.close>0&&c.close>0)||c.close!==x.close){
+      line.push({time}); history.length=0; continue;
+    }
+    const value=c.close/y.close;
+    line.push({time,value});
+    for(const n of [long,short]){
+      if(history.length<n) continue;
+      const prev=history.slice(-n);
+      if(!prev.every(p=>value>p.value)) continue;
+      const lead=prev.some(p=>p.close>=c.close);
+      marks.push({time,position:'inBar',shape:'circle',size:lead?0:0.65,
+        color:n===long?'#c584ff':'#429aff',text:lead?'★':''});
+      break;
+    }
+    history.push({value,close:c.close});
+  }
+  return {line,marks};
+}
+function rsNote(msg){
+  rsStatus=msg;
+  if($('rsNote')) $('rsNote').textContent=msg;
+}
+async function showRS(){
+  clearRS();
+  if(!rsOn||!rsSource||!currentCandles.length) return;
+  const {step,stock}=rsSource;
+  if(!['1d','1w','1M'].includes(step)||!stock) return rsNote('日足・週足・月足の個別銘柄で表示');
+  const token=rsToken;
+  rsNote('QQQ取得中');
+  try{
+    const key=priceTicker('QQQ');
+    let q=await diskGet(key,'1d');
+    if(token!==rsToken) return;
+    if(!q){
+      q=await fetchReal('QQQ','1d');
+      if(key===priceTicker('QQQ')) diskPut(key,'1d',q);
+    }
+    if(token!==rsToken||key!==priceTicker('QQQ')) return;
+    const {line,marks}=rsPoints(currentCandles,stock,q.candles,step);
+    if(!line.some(p=>p.value)) throw Error('日付の一致なし');
+    const i=chart.panes().length;
+    rsSeries=chart.addSeries(LightweightCharts.LineSeries,{title:'RS/QQQ',color:'#93cdfa',lineWidth:2,
+      priceLineVisible:false,priceFormat:{type:'price',precision:5,minMove:.00001}},i);
+    rsSeries.setData(line);
+    rsMarks=LightweightCharts.createSeriesMarkers(rsSeries,marks);
+    chart.panes()[i].moveTo(1);
+    rsNote(line.at(-1).value?'':'直近の共通データなし');
+    layoutPanes();
+  }catch(e){
+    if(token!==rsToken) return;
+    clearRS(); layoutPanes(); rsNote('RS取得失敗・再度ONで再試行');
+    setFoot('RS/QQQ: '+e.message);
+  }
+}
+
 function clearCustom(){
+  clearRS();
   customSeries.forEach(s=>{ try{ chart.removeSeries(s); }catch(e){} });
   customSeries=[];
   if(customMarkers) customMarkers.setMarkers([]);
@@ -3382,6 +3467,7 @@ function applyIndicators(){
   markers.sort((a,b)=>toEpoch(a.time)-toEpoch(b.time));
   if(markers.length && !customMarkers) customMarkers=LightweightCharts.createSeriesMarkers(candleSeries, []);
   if(customMarkers) customMarkers.setMarkers(markers);
+  showRS();
   drawIndShapes();   // 価格帯別出来高などの横棒を描く
   drawIndTable(allTables);   // スコア表を描く
   layoutPanes();     // インジの枠が増減したので高さを配り直す
@@ -3531,9 +3617,9 @@ function renderChips(){
   chipValEls=[];
   box.classList.toggle('collapsed', chipsCollapsed);
   // 先頭の開閉ボタン（インジが1つも無い時は何も出さない）
-  if(indicators.length){
+  {
     const btn=document.createElement('button'); btn.id='indToggleBtn';
-    const onCount=indicators.filter(x=>x.on).length;
+    const onCount=indicators.filter(x=>x.on).length+Number(rsOn);
     // 折りたたみ中は「👁 インジ(表示中の数)」、展開中は「▾ 隠す」
     btn.textContent = chipsCollapsed ? ('👁 インジ '+onCount) : '▾ 隠す';
     btn.addEventListener('click', ()=>{
@@ -3542,6 +3628,11 @@ function renderChips(){
       renderChips();
     });
     box.appendChild(btn);
+    const rs=document.createElement('button');
+    rs.className='ichip'+(rsOn?'':' off');
+    rs.textContent='RS / QQQ';
+    rs.onclick=toggleRS;
+    box.appendChild(rs);
   }
   indicators.forEach(ind=>{
     const c=document.createElement('div');
@@ -3651,9 +3742,12 @@ function openIndMgr(){
   $('indBack').classList.add('open');
 }
 function renderIndList(){
-  const box=$('indList'); box.innerHTML='';
+  const box=$('indList');
+  box.innerHTML='<div class="indRow"><button id="rsToggle" class="chip '+(rsOn?'active':'')+'">'+(rsOn?'ON':'OFF')+'</button><span class="nm">RS / QQQ</span></div><div style="font-size:12px;color:var(--muted)">青● 3か月　紫● 52週　★ 株価に先行（終値）<br><span id="rsNote"></span></div>';
+  rsNote(rsOn?rsStatus:'');
+  $('rsToggle').onclick=toggleRS;
   if(!indicators.length){
-    box.innerHTML='<div style="color:var(--muted);font-size:13px;padding:8px 0;">まだありません。「＋新規作成」から作れます（お手本コード入り）</div>';
+    box.insertAdjacentHTML('beforeend','<div style="color:var(--muted);font-size:13px;padding:8px 0;">自作インジは「＋新規作成」から作れます（お手本コード入り）</div>');
     return;
   }
   indicators.forEach(ind=>{
@@ -5227,7 +5321,7 @@ function applyScaleMode(){
   try{ paneScale(chart,0,candleSeries).applyOptions(opts); }catch(e){}
   try{ if(candle2) paneScale(chart2,0,candle2).applyOptions(opts); }catch(e){}
   // 出来高の枠は必ず「普通の目盛り」に戻す（対数になると棒の高さが読めなくなる）
-  try{ paneScale(chart,1,volumeSeries).applyOptions({mode:0}); }catch(e){}
+  try{ paneScale(chart,rsSeries?2:1,volumeSeries).applyOptions({mode:0}); }catch(e){}
   try{ if(volume2) paneScale(chart2,1,volume2).applyOptions({mode:0}); }catch(e){}
   const b=$('scaleBtn');
   if(b){ b.textContent = logScale ? '対数' : '普通'; b.classList.toggle('active', logScale); }
