@@ -593,7 +593,7 @@ let diskMem=null;
 let storeWarned=false;
 /* このファイルの版数。差し替えたのに古い画面が出ている、という混乱を防ぐため、
    起動時に下のバーへ表示する。数字が変わっていなければ差し替えできていない */
-const APP_VERSION='v83 (RS/QQQ)';
+const APP_VERSION='v84 (RS/QQQ)';
 
 const store = {
   get(k, fb){ try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fb; } catch(e){ return fb; } },
@@ -2810,8 +2810,12 @@ function layoutPanes(chartObj, el){
     const volShare=panePrefs.compact?0.06:Math.max(.06,Math.min(.3,Number(panePrefs.volume)||.18));
     const indShare=indCount ? Math.min(panePrefs.compact?.04:Math.max(.06,Math.min(.18,Number(panePrefs.sub)||.12)), (1-volShare-0.45)/indCount) : 0;
     const priceShare=1 - volShare - indShare*indCount;
-    panes[0].setHeight(Math.round(total*priceShare));
     const volIndex=c===chart&&rsSeries?2:1;
+    if(volIndex===2 && indCount && panes.every(p=>typeof p.setStretchFactor==='function')){
+      panes.forEach((p,i)=>p.setStretchFactor(Math.round(10000*(i===0?priceShare:i===volIndex?volShare:indShare))));
+      return;
+    }
+    panes[0].setHeight(Math.round(total*priceShare));
     for(let i=1;i<panes.length;i++) panes[i].setHeight(Math.round(total*(i===volIndex?volShare:indShare)));
   }catch(e){}
 }
